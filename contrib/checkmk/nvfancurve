@@ -1,0 +1,49 @@
+#!/usr/bin/python3 -I
+"""Checkmk local check for nvfancurve. Install as /usr/lib/check_mk_agent/local/nvfancurve.
+
+CRIT when the daemon is down or its loop is stuck, WARN at 80 C, CRIT at 85 C.
+"""
+import json
+import subprocess
+import time
+
+SVC = "GPU Fan Curve"
+
+
+def sh(*cmd: str) -> str:
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=10).stdout.strip()
+
+
+try:
+    active = sh("systemctl", "is-active", "nvfancurve")
+    since = sh("systemctl", "show", "-p", "ActiveEnterTimestampMonotonic", "--value", "nvfancurve")
+except subprocess.TimeoutExpired:
+    print(f'3 "{SVC}" - systemctl timed out')
+    raise SystemExit
+if active != "active":
+    print(f'2 "{SVC}" - daemon {active}: fans are on the stock driver curve')
+    raise SystemExit
+up_s = time.monotonic() - int(since or 0) / 1e6
+try:
+    with open("/run/nvfancurve/status.json") as f:
+        st = json.load(f)
+except (OSError, ValueError) as e:
+    print(f'{1 if up_s < 10 else 2} "{SVC}" - status unreadable: {e}')
+    raise SystemExit
+age = time.time() - st.get("ts", 0)
+if age > 30:
+    print(f'2 "{SVC}" - status {age:.0f} s old: daemon loop stuck (NVML hang?)')
+    raise SystemExit
+for g in st.get("gpus", []):
+    s = g.get("state", "unknown")
+    rank = {"ok": 0, "nvml_error": 1, "fan_fault": 2, "emergency": 2}.get(s, 3)
+    if "temp_c" in g:
+        t = g["temp_c"]
+        rank = 2 if t >= 85 else max(rank, 1) if t >= 80 else rank
+        perf = f'gpu_temp={t};80;85|fan_target={g["fan_target"]}|fan_actual={g["fan_actual"]}|power={g["power_w"]}'
+        text = f'{s}: GPU {t} C, fan {g["fan_actual"]}% (target {g["fan_target"]}%), {g["power_w"]} W'
+    else:
+        perf, text = "-", f'{s}: {g.get("errors")} NVML errors, fan forced to 100%'
+    if s == "fan_fault":
+        text = "fan not following command: " + text
+    print(f'{rank} "{SVC} {g.get("uuid", "?")[-8:]}" {perf} {text}')

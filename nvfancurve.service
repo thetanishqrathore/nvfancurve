@@ -1,0 +1,28 @@
+[Unit]
+Description=nvfancurve: fail-safe NVML fan curve for NVIDIA GPUs
+Documentation=https://github.com/thetanishqrathore/nvfancurve
+# Order after persistenced but do NOT pull it in with Wants=: that can start it before
+# /dev/nvidia* exists at boot and make it fail. udev starts it when the GPU appears.
+After=nvidia-persistenced.service
+# Never stop restarting: giving up would leave the fans on the stock curve unattended.
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStart=/usr/local/lib/nvfancurve/nvfancurve.py
+# Runs after every stop, including kill -9, crash and watchdog kill: hand fans back to the driver.
+ExecStopPost=-/usr/bin/timeout 20 /usr/local/sbin/nvfancurve-ctl auto
+Restart=always
+RestartSec=10
+# A hung NVML call (e.g. a GPU firmware fault) stalls the loop; systemd kills it and restores auto.
+WatchdogSec=30
+TimeoutStopSec=10
+TimeoutAbortSec=10
+RuntimeDirectory=nvfancurve
+Nice=-5
+StandardOutput=journal
+SyslogIdentifier=nvfancurve
+
+[Install]
+WantedBy=multi-user.target

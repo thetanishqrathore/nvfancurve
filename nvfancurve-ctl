@@ -1,0 +1,52 @@
+#!/usr/bin/python3 -I
+"""nvfancurve-ctl: inspect or set NVIDIA GPU fans directly via NVML. Root needed to change them.
+
+  nvfancurve-ctl status      speed, target and policy for every fan
+  nvfancurve-ctl auto        hand every fan back to the driver/VBIOS curve
+  nvfancurve-ctl <30-100>    fixed manual speed on every fan (for testing; the daemon must be stopped)
+
+Used by nvfancurve.service as ExecStopPost so fans return to automatic control even
+after the daemon is killed.
+"""
+import ctypes as C
+import sys
+
+POLICY = {0: "auto", 1: "manual"}
+
+
+def main() -> None:
+    n = C.CDLL("libnvidia-ml.so.1")
+    n.nvmlErrorString.restype = C.c_char_p
+
+    def ck(rc: int, what: str) -> None:
+        if rc != 0:
+            sys.exit(f"nvfancurve-ctl: {what} failed: {n.nvmlErrorString(rc).decode()} ({rc})")
+
+    arg = sys.argv[1] if len(sys.argv) > 1 else "status"
+    if arg not in ("status", "auto") and not (arg.isdigit() and 30 <= int(arg) <= 100):
+        sys.exit(__doc__)
+    ck(n.nvmlInit_v2(), "init")
+    cnt = C.c_uint()
+    ck(n.nvmlDeviceGetCount_v2(C.byref(cnt)), "count")
+    for i in range(cnt.value):
+        h = C.c_void_p()
+        ck(n.nvmlDeviceGetHandleByIndex_v2(i, C.byref(h)), "handle")
+        nf = C.c_uint()
+        ck(n.nvmlDeviceGetNumFans(h, C.byref(nf)), "numFans")
+        for f in range(nf.value):
+            if arg == "auto":
+                n.nvmlDeviceSetDefaultFanSpeed_v2(h, f)
+                ck(n.nvmlDeviceSetFanControlPolicy(h, f, 0), "policy auto")
+            elif arg != "status":
+                ck(n.nvmlDeviceSetFanControlPolicy(h, f, 1), "policy manual")
+                ck(n.nvmlDeviceSetFanSpeed_v2(h, f, int(arg)), "setSpeed")
+            sp, tg, pol = C.c_uint(), C.c_uint(), C.c_uint()
+            n.nvmlDeviceGetFanSpeed_v2(h, f, C.byref(sp))
+            n.nvmlDeviceGetTargetFanSpeed(h, f, C.byref(tg))
+            n.nvmlDeviceGetFanControlPolicy_v2(h, f, C.byref(pol))
+            print(f"gpu{i} fan{f}: speed={sp.value}% target={tg.value}% policy={POLICY.get(pol.value, pol.value)}")
+    n.nvmlShutdown()
+
+
+if __name__ == "__main__":
+    main()
